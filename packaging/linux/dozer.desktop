@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Dozer
+GenericName=RAM monitor and MCP gateway
+Comment=See what uses your RAM and CPU, close what is safe, and run MCP servers on demand
+Exec=dozer
+Icon=dozer
+Terminal=false
+Categories=System;Monitor;Utility;
+Keywords=ram;memory;cpu;monitor;mcp;agents;claude;
+StartupWMClass=dozer

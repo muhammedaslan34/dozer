@@ -1,6 +1,6 @@
 //! Settings file: which MCP servers the hub runs, and how.
 //!
-//! Lives in `%APPDATA%\Dozer\config.json`. It can hold API keys copied from
+//! Lives in `%APPDATA%\Dozer\config.json` (Linux: `~/.config/Dozer/config.json`). It can hold API keys copied from
 //! the Claude config, so it stays in the user profile, never in a repository.
 
 use std::collections::BTreeMap;

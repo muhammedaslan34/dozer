@@ -93,6 +93,16 @@ pub fn memory_status() -> MemoryStatus {
     }
 }
 
+/// Starts the command. (On Unix this runs on a dedicated thread; Windows has no such need.)
+pub fn spawn_command(mut cmd: Command) -> std::io::Result<std::process::Child> {
+    cmd.spawn()
+}
+
+/// Windows ends its processes through job objects; nothing to do on a signal.
+pub fn block_termination_signals() {}
+
+pub fn on_terminate(_cleanup: impl Fn() + Send + 'static) {}
+
 /// Ends a process tree. `force: false` asks windows to close (like clicking X),
 /// so apps can save; console programs ignore that and need `force: true`.
 pub fn end_tree(pid: u32, force: bool) -> bool {

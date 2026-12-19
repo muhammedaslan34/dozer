@@ -159,10 +159,11 @@ pub fn detect(procs: &HashMap<u32, Proc>, tracker: &mut Tracker) -> Vec<AgentSes
 fn session_app(p: &Proc) -> Option<&'static str> {
     let name = p.name.to_lowercase();
     let cmd = p.cmd.to_lowercase();
-    if name == "claude.exe" && !cmd.contains("windowsapps") {
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    if (name == "claude" || cmd.contains("@anthropic-ai/claude-code")) && !cmd.contains("windowsapps") && !cmd.contains("/claude-desktop/") {
         return Some(if cmd.contains("stream-json") { "Claude (desktop app)" } else { "Claude (terminal)" });
     }
-    if (name == "node.exe" && cmd.contains("codex.js")) || name == "codex.exe" {
+    if (name == "node" && (cmd.contains("codex.js") || cmd.contains("@openai/codex"))) || name == "codex" {
         return Some("Codex");
     }
     if name.starts_with("opencode") {

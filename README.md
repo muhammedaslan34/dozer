@@ -73,3 +73,28 @@ Command-line flags: `--hidden` (start in the tray), `--widget` (show the widget)
 - Dozer has no server-to-agent stream, so servers that push notifications or ask the agent for input (sampling, elicitation) only get basic answers. Tool calls, resources and prompts work.
 - Shared servers run in your home folder, not the agent's project folder. Put servers that work on project files in *Per session* mode, or leave them direct.
 - Codex and other agents keep their own MCP config. Only Claude Code is switched automatically.
+
+## Linux
+
+Dozer also runs on Linux (X11 and Wayland). It is built and tested on Fedora 45.
+
+**Build dependencies** (Fedora names): `cargo gcc gtk3-devel libayatana-appindicator-gtk3-devel libxkbcommon-devel wayland-devel`.
+
+```bash
+cargo build --release          # target/release/dozer
+cargo test
+```
+
+**Packages.** `cargo install cargo-generate-rpm`, then `cargo generate-rpm` makes `target/generate-rpm/dozer-<version>-1.x86_64.rpm`. For an AppImage, put `target/release/dozer`, `packaging/linux/dozer.desktop` and `packaging/linux/dozer.png` in an AppDir (`usr/bin/dozer`, `AppRun` linking to it) and run `appimagetool`. The AppImage uses the system's GTK, so it needs `gtk3` and `libayatana-appindicator-gtk3` installed.
+
+**Files.** Settings live in `~/.config/Dozer/` (`config.json`, `cache/`, `backups/`, `activity.log`). The Claude config is `~/.claude.json`, as on Windows.
+
+**What differs from Windows**
+- Servers run in their own process group. Stopping a server, quitting Dozer, or a `SIGTERM`/`SIGINT`/`SIGHUP` (logout, `systemctl stop`) ends the whole group, including `npx` → `node` children. If Dozer is killed with `SIGKILL` or crashes, the server process itself is ended by the kernel, but processes it started can stay running (Windows job objects have no such gap).
+- *Close* sends `SIGTERM` (the app can save and quit); *End task* sends `SIGKILL`. Both reach the whole process tree.
+- "Keep running" covers `systemd`, the display server and compositor, `dbus`, `pipewire`, kernel threads and similar. Desktop helpers that restart by themselves (`gsd-*`, `tracker-*`, …) count as safe to close.
+- Web views are shown as `WebKit · <app>` (the WebKitGTK engine inside another app) instead of `WebView2`.
+- Containers means Docker, Podman, containerd and QEMU/libvirt VMs instead of WSL.
+- Autostart uses an XDG autostart entry (`~/.config/autostart`).
+- The tray icon runs on its own GTK thread. Its tooltip is not updated with the RAM figures, and GNOME needs the *AppIndicator and KStatusNotifierItem Support* extension to show tray icons at all.
+- On Wayland the compositor decides where windows go, so the floating widget may not start in the bottom-right corner or remember its position.

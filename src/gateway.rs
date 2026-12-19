@@ -705,7 +705,7 @@ pub fn ask_running_instance_to_show(port: u16) -> bool {
     String::from_utf8_lossy(&buf[..n]).contains(" 204")
 }
 
-/// Appends to `%APPDATA%\\Dozer\\activity.log`, starting over when it passes 2 MB.
+/// Appends to `activity.log` in the data folder (`%APPDATA%\\Dozer` or `~/.config/Dozer`), starting over when it passes 2 MB.
 fn append_log_file(line: &str) {
     use std::io::Write;
     let path = crate::config::data_dir().join("activity.log");

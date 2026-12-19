@@ -12,7 +12,7 @@ use crate::gateway::{Hub, ServerView};
 use crate::monitor::{Category, Group, Monitor, Safety, Snapshot};
 use crate::sessions::AgentSession;
 use crate::tray::TrayFlags;
-use crate::winutil::end_tree;
+use crate::platform::end_tree;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -467,7 +467,7 @@ impl App {
 
     fn end_buttons(&mut self, ui: &mut egui::Ui, g: &Group) {
         let allowed = g.safety != Safety::Keep;
-        let tip = if allowed { g.reason } else { "Part of Windows or Dozer; ending it is blocked here." };
+        let tip = if allowed { g.reason } else { "Part of the operating system or Dozer; ending it is blocked here." };
         for (text, force) in [("Close", false), ("End task", true)] {
             let clicked = ui.add_enabled(allowed, egui::Button::new(text).small()).on_hover_text(tip).on_disabled_hover_text(tip).clicked();
             if !clicked {
@@ -718,7 +718,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             let mut on = self.autostart;
-            if ui.checkbox(&mut on, "Start Dozer with Windows").on_hover_text("Needed once agents use Dozer: they cannot reach their servers while it is closed.").changed() {
+            if ui.checkbox(&mut on, if cfg!(windows) { "Start Dozer with Windows" } else { "Start Dozer when I sign in" }).on_hover_text("Needed once agents use Dozer: they cannot reach their servers while it is closed.").changed() {
                 match crate::set_autostart(on) {
                     Ok(()) => self.autostart = on,
                     Err(e) => self.set_notice(format!("Cannot change autostart: {e}"), false),
@@ -904,7 +904,7 @@ impl App {
                 format!(
                     "These servers will be reached through Dozer: {}.\n\n\
                      ~/.claude.json is backed up first. Sessions that are already open keep their old \
-                     processes until you restart them. Keep Dozer running (tick “Start with Windows”).",
+                     processes until you restart them. Keep Dozer running (tick “Start Dozer with Windows / when I sign in”).",
                     names.join(", ")
                 ),
                 "Switch",
@@ -1183,7 +1183,7 @@ pub fn ram_breakdown(ui: &mut egui::Ui, snap: &Snapshot, compact: bool) {
         (Category::McpDirect, "MCP servers"),
         (Category::Browsers, "Browsers & web views"),
         (Category::DevServers, "Dev servers"),
-        (Category::Containers, "Docker/WSL"),
+        (Category::Containers, Category::Containers.short()),
         (Category::StuckGit, "Stuck git"),
     ];
     let mut parts: Vec<(String, u64, Color32)> = Vec::new();
@@ -1198,7 +1198,7 @@ pub fn ram_breakdown(ui: &mut egui::Ui, snap: &Snapshot, compact: bool) {
             parts.push((name.to_string(), mem, category_color(cat)));
         }
     }
-    parts.push(("Windows & other apps".into(), used.saturating_sub(known), category_color(Category::Other)));
+    parts.push(("System & other apps".into(), used.saturating_sub(known), category_color(Category::Other)));
     parts.sort_by_key(|x| std::cmp::Reverse(x.1));
     // Free memory is the last column, drawn as an outline.
     parts.push(("Free".into(), m.available, Color32::TRANSPARENT));
@@ -1261,9 +1261,9 @@ fn short_name(name: &str) -> &str {
         "MCP servers" => "MCP",
         "Browsers & web views" => "Web",
         "Dev servers" => "Dev",
-        "Docker/WSL" => "Docker",
+        "Docker/WSL" | "Containers" => "Docker",
         "Stuck git" => "Git",
-        "Windows & other apps" => "Win",
+        "System & other apps" => "Sys",
         other => other,
     }
 }
@@ -1284,7 +1284,21 @@ fn bar_row(ui: &mut egui::Ui, label: &str, value: u64, max: u64, color: Color32)
     resp.on_hover_text(format!("{label}: {}", gb(value)));
 }
 
+/// The monitor's size in points, when the window system tells us (X11 and Wayland do).
+#[cfg(unix)]
+fn monitor_points(ctx: &egui::Context) -> egui::Vec2 {
+    ctx.input(|i| i.viewport().monitor_size).filter(|s| s.x > 100.0 && s.y > 100.0).unwrap_or(egui::vec2(1920.0, 1080.0))
+}
+
+/// Bottom-right corner of the screen, above the panel. (Wayland compositors may ignore the position.)
+#[cfg(unix)]
+fn default_widget_pos(ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
+    let m = monitor_points(ctx);
+    egui::pos2(m.x - size.x - 16.0, m.y - size.y - 56.0)
+}
+
 /// Bottom-right corner of the work area (above the taskbar).
+#[cfg(windows)]
 fn default_widget_pos(ctx: &egui::Context, size: egui::Vec2) -> egui::Pos2 {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
@@ -1309,7 +1323,15 @@ fn grip(ui: &mut egui::Ui) {
     resp.on_hover_text("Drag anywhere to move");
 }
 
+/// Moves a window position so the whole window is inside the screen.
+#[cfg(unix)]
+fn keep_on_screen(ctx: &egui::Context, pos: egui::Pos2, size: egui::Vec2) -> egui::Pos2 {
+    let m = monitor_points(ctx);
+    egui::pos2(pos.x.clamp(0.0, (m.x - size.x).max(0.0)), pos.y.clamp(0.0, (m.y - size.y - 48.0).max(0.0)))
+}
+
 /// Moves a window position so the whole window is inside the desktop (all monitors).
+#[cfg(windows)]
 fn keep_on_screen(ctx: &egui::Context, pos: egui::Pos2, size: egui::Vec2) -> egui::Pos2 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,

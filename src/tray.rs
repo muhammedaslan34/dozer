@@ -16,7 +16,33 @@ pub struct TrayFlags {
     pub quit: AtomicBool,
 }
 
+/// On Windows the tray must live on the thread that runs the event loop.
+#[cfg(not(target_os = "linux"))]
 pub fn create(flags: Arc<TrayFlags>, ctx: eframe::egui::Context) -> Option<TrayIcon> {
+    build(flags, ctx)
+}
+
+/// On Linux the tray needs a GTK main loop, so it gets its own thread. Its
+/// events reach the app through the same flags, so nothing else changes.
+#[cfg(target_os = "linux")]
+pub fn create(flags: Arc<TrayFlags>, ctx: eframe::egui::Context) -> Option<TrayIcon> {
+    std::thread::Builder::new()
+        .name("tray-gtk".into())
+        .spawn(move || {
+            if let Err(err) = gtk::init() {
+                log::error!("cannot init GTK for the tray icon: {err}");
+                return;
+            }
+            // The icon must stay alive while the GTK loop runs.
+            if let Some(_tray) = build(flags, ctx) {
+                gtk::main();
+            }
+        })
+        .ok();
+    None
+}
+
+fn build(flags: Arc<TrayFlags>, ctx: eframe::egui::Context) -> Option<TrayIcon> {
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "Open Dozer", true, None);
     let widget = MenuItem::with_id("widget", "Show / hide floating widget", true, None);

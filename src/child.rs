@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{ChildStdin, Command, Stdio};
@@ -13,7 +14,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::config::ServerConfig;
-use crate::winutil::{CREATE_NO_WINDOW, Job};
+#[cfg(windows)]
+use crate::platform::CREATE_NO_WINDOW;
+use crate::platform::Job;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -46,10 +49,12 @@ impl Child {
             .current_dir(dirs::home_dir().unwrap_or_else(std::env::temp_dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW);
-        let mut process = cmd
-            .spawn()
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        #[cfg(unix)]
+        crate::platform::configure_command(&mut cmd);
+        let mut process = crate::platform::spawn_command(cmd)
             .map_err(|e| anyhow::anyhow!("cannot start {}: {e}", program.display()))?;
         let job = Job::new()?;
         if let Err(err) = job.assign(&process) {
@@ -234,7 +239,14 @@ impl Drop for Child {
     }
 }
 
+/// On Unix the OS searches PATH itself and runs scripts through their shebang.
+#[cfg(unix)]
+fn resolve_program(command: &str) -> PathBuf {
+    PathBuf::from(command)
+}
+
 /// `npx` is really `npx.cmd`; std only adds `.exe` when searching PATH, so look it up here.
+#[cfg(windows)]
 fn resolve_program(command: &str) -> PathBuf {
     let path = PathBuf::from(command);
     if path.extension().is_some() || path.is_absolute() {

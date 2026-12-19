@@ -8,17 +8,23 @@ use std::path::PathBuf;
 use serde_json::json;
 
 use crate::config::ServerConfig;
-use crate::winutil::run_hidden;
+use crate::platform::run_hidden;
+
+/// File names the Claude CLI can have on this system.
+#[cfg(windows)]
+const CLAUDE_NAMES: [&str; 2] = ["claude.exe", "claude.cmd"];
+#[cfg(unix)]
+const CLAUDE_NAMES: [&str; 1] = ["claude"];
 
 fn claude_exe() -> String {
-    let local = dirs::home_dir().unwrap_or_default().join(".local").join("bin").join("claude.exe");
+    let local = dirs::home_dir().unwrap_or_default().join(".local").join("bin").join(CLAUDE_NAMES[0]);
     if local.is_file() {
         return local.display().to_string();
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
-            for ext in ["exe", "cmd"] {
-                let p: PathBuf = dir.join(format!("claude.{ext}"));
+            for name in CLAUDE_NAMES {
+                let p: PathBuf = dir.join(name);
                 if p.is_file() {
                     return p.display().to_string();
                 }

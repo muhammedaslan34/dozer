@@ -1,7 +1,7 @@
 //! Dozer: shows what uses your RAM, lets you end it safely, and runs MCP
 //! servers only when an agent actually needs them.
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod child;
 mod claude;
@@ -12,14 +12,27 @@ mod monitor;
 mod sessions;
 mod tray;
 mod ui;
-mod winutil;
+#[cfg(unix)]
+#[path = "unixutil.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "winutil.rs"]
+mod platform;
 
 use eframe::egui;
 
 use config::{APP_NAME, Config};
 
 fn main() -> anyhow::Result<()> {
-    let start_hidden = std::env::args().any(|a| a == "--hidden");
+    platform::block_termination_signals();
+    let args: Vec<String> = std::env::args().collect();
+    // Packaging helper: write the app icon as a PNG and exit.
+    if let Some(i) = args.iter().position(|a| a == "--export-icon") {
+        let path = args.get(i + 1).ok_or_else(|| anyhow::anyhow!("--export-icon needs a file path"))?;
+        std::fs::write(path, icon::pixmap(256).encode_png()?)?;
+        return Ok(());
+    }
+    let start_hidden = args.iter().any(|a| a == "--hidden");
 
     let mut config = Config::load();
     if config.servers.is_empty() && matches!(config.import_from_claude(), Ok(added) if !added.is_empty()) {
@@ -41,6 +54,10 @@ fn main() -> anyhow::Result<()> {
 
     let hub = gateway::Hub::new(config.clone());
     hub.preload_caches();
+    {
+        let hub = hub.clone();
+        platform::on_terminate(move || hub.stop_all());
+    }
     gateway::run(hub.clone(), server);
 
     let ui_hub = hub.clone();
@@ -66,7 +83,8 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn launcher() -> anyhow::Result<auto_launch::AutoLaunch> {
-    let exe = std::env::current_exe()?;
+    // Inside an AppImage, current_exe() is a temporary mount; the file the user runs is $APPIMAGE.
+    let exe = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).filter(|p| p.is_file()).map_or_else(std::env::current_exe, Ok)?;
     Ok(auto_launch::AutoLaunchBuilder::new()
         .set_app_name(APP_NAME)
         .set_app_path(&exe.to_string_lossy())
@@ -85,6 +103,18 @@ pub fn set_autostart(on: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn message_box(text: &str) {
+    eprintln!("{text}");
+    // Best effort: a desktop dialog when one of the usual tools exists.
+    for (tool, args) in [("zenity", vec!["--error", "--no-markup", "--title", APP_NAME, "--text", text]), ("notify-send", vec![APP_NAME, text])] {
+        if std::process::Command::new(tool).args(&args).status().is_ok() {
+            break;
+        }
+    }
+}
+
+#[cfg(windows)]
 fn message_box(text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();

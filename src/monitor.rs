@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::config::{ServerConfig, signature};
-use crate::winutil::{MemoryStatus, memory_status};
+use crate::platform::{MemoryStatus, memory_status};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
@@ -31,7 +31,7 @@ impl Category {
             Category::Agents => "AI agents and their apps",
             Category::DevServers => "Dev servers, watchers and tests",
             Category::Browsers => "Browsers and web views",
-            Category::Containers => "Docker and WSL",
+            Category::Containers => if cfg!(windows) { "Docker and WSL" } else { "Docker, Podman and VMs" },
             Category::Other => "Everything else",
         }
     }
@@ -46,7 +46,7 @@ impl Category {
             Category::Agents => "Close the sessions you no longer use; each one also keeps its own MCP servers.",
             Category::DevServers => "Dev servers you started. End the ones you are not working on.",
             Category::Browsers => "",
-            Category::Containers => "WSL keeps memory until it is shut down: `wsl --shutdown`.",
+            Category::Containers => if cfg!(windows) { "WSL keeps memory until it is shut down: `wsl --shutdown`." } else { "Containers and virtual machines keep their memory until stopped." },
             Category::Other => "",
         }
     }
@@ -59,7 +59,7 @@ impl Category {
             Category::Agents => "AI agent",
             Category::DevServers => "Dev server",
             Category::Browsers => "Browser",
-            Category::Containers => "Docker/WSL",
+            Category::Containers => if cfg!(windows) { "Docker/WSL" } else { "Containers" },
             Category::Other => "App",
         }
     }
@@ -72,7 +72,7 @@ pub enum Safety {
     Safe,
     /// Fine to close, but save your work in it first.
     Caution,
-    /// Part of Windows or of this app. Ending it can crash or log you out.
+    /// Part of the operating system or of this app. Ending it can crash or log you out.
     Keep,
 }
 
@@ -87,6 +87,7 @@ impl Safety {
 }
 
 /// Windows processes that must not be ended (crash, logout or restart).
+#[cfg(windows)]
 const SYSTEM: [&str; 34] = [
     "system", "registry", "secure system", "memory compression", "idle", "smss.exe", "csrss.exe",
     "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "lsaiso.exe", "svchost.exe",
@@ -97,11 +98,49 @@ const SYSTEM: [&str; 34] = [
     "textinputhost.exe", "lsm.exe",
 ];
 
-/// Windows parts that come back by themselves if ended.
-const RESTARTS: [&str; 8] = [
-    "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "widgets.exe",
-    "widgetboard.exe", "phoneexperiencehost.exe", "gamebar.exe", "useroobebroker.exe",
+/// Linux: exact names of processes that must not be ended (logout, black screen or reboot).
+#[cfg(unix)]
+const SYSTEM: &[&str] = &[
+    "systemd", "init", "kthreadd", "dbus-daemon", "dbus-broker", "dbus-broker-lau", "xorg", "xwayland", "gdm", "sddm",
+    "lightdm", "gnome-shell", "gnome-session-b", "gnome-session-binary", "plasmashell", "kwin_wayland", "kwin_x11",
+    "pipewire", "pipewire-pulse", "wireplumber", "pulseaudio", "networkmanager", "wpa_supplicant", "polkitd",
+    "udisksd", "upowerd", "login", "sshd", "agetty", "rtkit-daemon", "bluetoothd", "firewalld", "chronyd",
+    "auditd", "irqbalance", "dockerd",
 ];
+
+/// Linux: name prefixes of the same kind (kernel threads, systemd helpers, display managers).
+#[cfg(unix)]
+const SYSTEM_PREFIXES: &[&str] = &[
+    "systemd", "kworker", "ksoftirqd", "migration/", "rcu_", "kswapd", "khugepaged", "jbd2", "irq/", "watchdog",
+    "gdm-", "kdeinit", "xdg-desktop-portal", "(sd-",
+];
+
+#[cfg(unix)]
+fn is_system(n: &str) -> bool {
+    SYSTEM.contains(&n) || SYSTEM_PREFIXES.iter().any(|p| n.starts_with(p))
+}
+
+#[cfg(windows)]
+fn is_system(n: &str) -> bool {
+    SYSTEM.contains(&n)
+}
+
+/// Linux: name prefixes of desktop helpers that start again by themselves when ended.
+/// Prefixes, because the kernel cuts process names to 15 characters.
+#[cfg(unix)]
+const RESTART_PREFIXES: [&str; 11] = [
+    "gsd-", "gvfs", "evolution-", "tracker-", "localsearch", "goa-", "ibus", "at-spi", "gnome-software", "xdg-document", "xdg-permission",
+];
+
+#[cfg(unix)]
+fn restarts(n: &str) -> bool {
+    RESTART_PREFIXES.iter().any(|p| n.starts_with(p))
+}
+
+#[cfg(windows)]
+fn restarts(n: &str) -> bool {
+    RESTARTS.contains(&n)
+}
 
 pub fn safety(category: Category, name: &str) -> (Safety, &'static str) {
     let n = name.to_lowercase();
@@ -112,14 +151,15 @@ pub fn safety(category: Category, name: &str) -> (Safety, &'static str) {
         Category::DevServers => (Safety::Caution, "A dev server or test run you started. Fine to end if you are not using it."),
         Category::Agents if n == "dozer" => (Safety::Keep, "This app. Agents routed through Dozer need it."),
         Category::Agents => (Safety::Caution, "Ends the agent sessions and any task they are running."),
-        Category::Browsers if n.starts_with("webview2") => (
+        Category::Browsers if n.starts_with("webview2") || n.starts_with("webkit \u{00b7}") => (
             Safety::Caution,
-            "The Edge web engine that draws this app's window. Ending it blanks the app; close the app itself instead.",
+            "The web engine that draws another app's window. Ending it blanks that app; close the app itself instead.",
         ),
         Category::Browsers => (Safety::Caution, "Closes the browser. Tabs can be restored, unsaved forms are lost."),
-        Category::Containers => (Safety::Caution, "Stops running containers and Linux shells. Prefer `wsl --shutdown` or quitting Docker."),
-        Category::Other if SYSTEM.contains(&n.as_str()) => (Safety::Keep, "Part of Windows. Ending it can crash or sign you out."),
-        Category::Other if RESTARTS.contains(&n.as_str()) => (Safety::Safe, "Part of Windows that restarts by itself when needed."),
+        Category::Containers if cfg!(windows) => (Safety::Caution, "Stops running containers and Linux shells. Prefer `wsl --shutdown` or quitting Docker."),
+        Category::Containers => (Safety::Caution, "Stops running containers and virtual machines. Prefer stopping them with docker, podman or your VM manager."),
+        Category::Other if is_system(&n) => (Safety::Keep, "Part of the operating system. Ending it can crash it or sign you out."),
+        Category::Other if restarts(&n) => (Safety::Safe, "A desktop helper that restarts by itself when needed."),
         Category::Other => (Safety::Caution, "An app or helper. Save your work in it before closing."),
     }
 }
@@ -327,7 +367,11 @@ pub fn classify(procs: &HashMap<u32, Proc>, servers: &[ServerConfig], hub_pid: u
     for p in procs.values() {
         let mut key = key_of.get(&p.pid).cloned();
         if key.is_none() {
-            let wrapper = matches!(p.name.to_lowercase().as_str(), "conhost.exe" | "cmd.exe" | "openconsole.exe");
+            let base = base_name(&p.name);
+            // `sh -c "npx ..."` wraps one command. An interactive shell has no `-c` and is never swallowed,
+            // or ending a dev server would close the terminal it was started from.
+            let shell_wrapper = matches!(base.as_str(), "sh" | "bash" | "dash" | "zsh" | "env") && p.cmd.contains(" -c ");
+            let wrapper = shell_wrapper || matches!(base.as_str(), "conhost" | "cmd" | "openconsole");
             if wrapper {
                 // Inherit from the parent, or from a classified child (cmd /c npx ...).
                 let mut cur = p.parent;
@@ -374,9 +418,11 @@ pub fn classify(procs: &HashMap<u32, Proc>, servers: &[ServerConfig], hub_pid: u
 }
 
 fn classify_one(p: &Proc, procs: &HashMap<u32, Proc>, sigs: &[(String, Vec<String>)], under_hub: bool) -> Option<(Category, String)> {
-    let name = p.name.to_lowercase();
+    let name = base_name(&p.name);
     let cmd = p.cmd.replace('\\', "/").to_lowercase();
-    let is_runtime = matches!(name.as_str(), "node.exe" | "cmd.exe" | "python.exe" | "uv.exe" | "uvx.exe" | "bun.exe" | "deno.exe");
+    let is_runtime = matches!(name.as_str(), "node" | "cmd" | "uv" | "uvx" | "bun" | "deno" | "npm" | "npx" | "pnpm")
+        || name.starts_with("python")
+        || (matches!(name.as_str(), "sh" | "bash" | "dash" | "zsh") && p.cmd.contains(" -c "));
 
     if is_runtime {
         for (sig, names) in sigs {
@@ -392,10 +438,12 @@ fn classify_one(p: &Proc, procs: &HashMap<u32, Proc>, sigs: &[(String, Vec<Strin
     if under_hub {
         return Some((Category::Dozer, "other".into()));
     }
-    if name == "git.exe" && p.parent.is_none_or(|pp| !procs.contains_key(&pp)) {
+    if name == "git" && p.parent.is_none_or(|pp| !procs.contains_key(&pp)) {
         return Some((Category::StuckGit, "git".into()));
     }
-    let agent = if name == "claude.exe" {
+    let agent = if name == "claude-desktop" || name == "claude" && cmd.contains("/claude-desktop/") {
+        Some("Claude desktop app")
+    } else if name == "claude" || cmd.contains("@anthropic-ai/claude-code") {
         if cmd.contains("windowsapps") {
             Some("Claude desktop app")
         } else if cmd.contains("stream-json") {
@@ -419,30 +467,53 @@ fn classify_one(p: &Proc, procs: &HashMap<u32, Proc>, sigs: &[(String, Vec<Strin
     if let Some(a) = agent {
         return Some((Category::Agents, a.into()));
     }
-    if name == "node.exe" || name == "esbuild.exe" {
+    if name == "node" || name == "esbuild" {
         let dev = ["vite", "next", "tsx", "vitest", "turbo", "webpack", "nodemon", "jest", "run dev", "pnpm.mjs", "npm-cli.js", "tinypool", "esbuild", "astro", "nuxt", "expo", "metro"];
         if dev.iter().any(|d| cmd.contains(d)) {
             return Some((Category::DevServers, project_name(&cmd)));
         }
     }
-    if name == "msedgewebview2.exe" {
+    if name == "msedgewebview2" {
         // The Edge engine inside another app: name it after that app.
         let mut cur = p.parent.and_then(|pp| procs.get(&pp));
         for _ in 0..6 {
             match cur {
-                Some(x) if x.name.eq_ignore_ascii_case("msedgewebview2.exe") => cur = x.parent.and_then(|pp| procs.get(&pp)),
+                Some(x) if base_name(&x.name) == "msedgewebview2" => cur = x.parent.and_then(|pp| procs.get(&pp)),
                 _ => break,
             }
         }
         let owner = cur.map(|x| x.name.trim_end_matches(".exe").trim_end_matches(".Root").to_string()).unwrap_or_else(|| "closed app".into());
         return Some((Category::Browsers, format!("WebView2 \u{00b7} {owner}")));
     }
-    let browser = ["chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"];
-    if browser.contains(&name.as_str()) {
-        return Some((Category::Browsers, name.trim_end_matches(".exe").to_string()));
+    // The kernel cuts names to 15 characters: "WebKitWebProces", "WebKitNetworkPr", "WebKitGPUProce".
+    if name.starts_with("webkitwebproc") || name.starts_with("webkitnetworkpr") || name.starts_with("webkitgpuproc") {
+        // WebKitGTK engine inside another app (a Tauri app, a GNOME app): name it after that app.
+        let owner = p.parent.and_then(|pp| procs.get(&pp)).map(|x| base_name(&x.name)).unwrap_or_else(|| "closed app".into());
+        return Some((Category::Browsers, format!("WebKit \u{00b7} {owner}")));
     }
-    if name.starts_with("vmmem") || name.contains("docker") || name == "wslservice.exe" || name == "wslhost.exe" {
-        return Some((Category::Containers, name.trim_end_matches(".exe").to_string()));
+    let browser = [
+        "chrome", "google-chrome", "chromium", "chromium-browse", "msedge", "microsoft-edge", "firefox", "firefox-bin", "brave",
+        "brave-browser", "opera", "vivaldi-bin", "vivaldi",
+    ];
+    if browser.contains(&name.as_str()) {
+        return Some((Category::Browsers, name));
+    }
+    // Firefox names its helper processes after their job, not after itself.
+    let firefox_helpers = ["web content", "isolated web co", "webextensions", "privileged cont", "socket process", "rdd process", "utility process"];
+    if firefox_helpers.contains(&name.as_str()) {
+        return Some((Category::Browsers, "firefox".into()));
+    }
+    let container = name.starts_with("vmmem")
+        || name.contains("docker")
+        || name.contains("containerd")
+        || name.contains("podman")
+        || name == "conmon"
+        || name.starts_with("qemu")
+        || name == "libvirtd"
+        || name == "wslservice"
+        || name == "wslhost";
+    if container {
+        return Some((Category::Containers, name));
     }
     None
 }
@@ -457,12 +528,24 @@ fn guess_mcp_name(cmd: &str) -> String {
         .unwrap_or_else(|| "unknown MCP".into())
 }
 
+/// Lower-case process name without a trailing `.exe`, so one set of names serves both systems.
+fn base_name(name: &str) -> String {
+    let n = name.to_lowercase();
+    n.strip_suffix(".exe").map(str::to_string).unwrap_or(n)
+}
+
 /// `D:/projects/x/app/node_modules/...` -> `x/app`.
 fn project_name(cmd: &str) -> String {
     for token in cmd.split([' ', '"']) {
         if let Some(i) = token.find("/node_modules/") {
             let root = &token[..i];
-            if root.contains("/appdata/roaming/npm") || root.contains("npm-cache") || root.ends_with("/nodejs") {
+            if root.contains("/appdata/roaming/npm")
+                || root.contains("npm-cache")
+                || root.contains("/.npm/_npx")
+                || root.starts_with("/usr/lib/node_modules")
+                || root.starts_with("/usr/local/lib/node_modules")
+                || root.ends_with("/nodejs")
+            {
                 return "npm / npx commands".into();
             }
             let parts: Vec<&str> = root.split('/').filter(|s| !s.is_empty()).collect();
@@ -509,6 +592,67 @@ mod tests {
         assert_eq!(mcp.procs.len(), 3, "cmd, node and conhost belong to the server");
         assert_eq!(mcp.roots, vec![2]);
         assert!(groups.iter().any(|g| g.category == Category::StuckGit));
+    }
+
+    fn mcp_server() -> ServerConfig {
+        ServerConfig {
+            name: "coolify".into(),
+            command: "npx".into(),
+            args: vec!["-y".into(), "@masonator/coolify-mcp".into()],
+            env: Default::default(),
+            mode: Mode::Shared,
+            idle_minutes: 5,
+            enabled: true,
+            routed: false,
+        }
+    }
+
+    #[test]
+    fn groups_mcp_wrappers_and_stuck_git_on_linux() {
+        let mut procs = HashMap::new();
+        for p in [
+            proc(1, None, "claude", "/home/u/.local/bin/claude"),
+            proc(2, Some(1), "sh", "sh -c npx -y @masonator/coolify-mcp"),
+            proc(3, Some(2), "node", "node /home/u/.npm/_npx/x/node_modules/@masonator/coolify-mcp/dist/index.js"),
+            proc(5, Some(999), "git", "git ls-files --others"),
+            // An interactive shell must never be swallowed into a group.
+            proc(6, Some(1), "bash", "bash"),
+            proc(7, Some(6), "node", "node /home/u/app/node_modules/.bin/vite"),
+        ] {
+            procs.insert(p.pid, p);
+        }
+        let groups = classify(&procs, &[mcp_server()], 12345);
+        let mcp = groups.iter().find(|g| g.category == Category::McpDirect).unwrap();
+        assert_eq!(mcp.procs.len(), 2, "the sh -c wrapper and node belong to the server");
+        assert_eq!(mcp.roots, vec![2]);
+        assert!(groups.iter().any(|g| g.category == Category::StuckGit));
+        let dev = groups.iter().find(|g| g.category == Category::DevServers).unwrap();
+        assert_eq!(dev.roots, vec![7], "ending the dev server must not end the interactive shell");
+        assert!(groups.iter().any(|g| g.category == Category::Agents && g.label.contains("Claude Code")));
+    }
+
+    #[test]
+    fn linux_names_are_classified() {
+        let mut procs = HashMap::new();
+        for p in [
+            proc(10, None, "chrome", "/opt/google/chrome/chrome --type=renderer"),
+            proc(11, None, "Web Content", "/usr/lib/firefox/firefox -contentproc"),
+            proc(12, None, "dockerd", "/usr/bin/dockerd"),
+            proc(13, None, "systemd", "/usr/lib/systemd/systemd --user"),
+            proc(14, None, "gsd-media-keys", "/usr/libexec/gsd-media-keys"),
+            proc(15, Some(20), "WebKitWebProces", "WebKitWebProcess"),
+            proc(20, None, "ai-workspace-d", "ai-workspace-desktop"),
+        ] {
+            procs.insert(p.pid, p);
+        }
+        let groups = classify(&procs, &[], 12345);
+        let find = |cat: Category| groups.iter().filter(|g| g.category == cat).count();
+        assert_eq!(find(Category::Browsers), 3, "chrome, firefox helper and the WebKit engine");
+        assert_eq!(find(Category::Containers), 1);
+        let sys = groups.iter().find(|g| g.label == "systemd").unwrap();
+        assert_eq!(sys.safety, Safety::Keep);
+        let gsd = groups.iter().find(|g| g.label == "gsd-media-keys").unwrap();
+        assert_eq!(gsd.safety, Safety::Safe);
     }
 
     #[test]
